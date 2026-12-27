@@ -1,0 +1,5 @@
+Caveat (caveat-latin-600.woff2)
+Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat)
+Licensed under the SIL Open Font License, Version 1.1 (https://openfontlicense.org)
+Used only for the hand-written Latin text / numerals on the guest sheet and floor plan paper.
+The game UI is English-only.
