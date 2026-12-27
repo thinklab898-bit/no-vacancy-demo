@@ -64,6 +64,8 @@ button:focus-visible { outline: 2px solid rgba(255, 205, 140, .8); outline-offse
   text-shadow: 0 1px 2px #000;
 }
 .bar-btn:hover { opacity: .98; }
+/* never let the utility bar sit on top of an open overlay (floorplan sheet, CCTV, phone, results) */
+body:not([data-overlay="none"]) #bar { display: none; }
 #btn-streamer { display: inline-flex; gap: .5em; }
 #btn-streamer.on { opacity: .98; color: #ffb46a; }
 #btn-streamer #stState { opacity: .7; }
@@ -460,14 +462,21 @@ body:not([data-state="title"]) #titleScreen { opacity: 0; pointer-events: none; 
 }
 
 /* ---------------- floor plan / guest sheet (paper) ---------------- */
-#floorplanOverlay { padding: 50px 2vmin 2vmin; background: rgba(2, 6, 6, .86); }
+#floorplanOverlay {
+  padding: max(8px, env(safe-area-inset-top)) 2vmin max(10px, env(safe-area-inset-bottom));
+  height: 100vh;
+  height: 100dvh;
+  background: rgba(2, 6, 6, .86);
+}
 .sheet {
   position: relative;
+  display: flex;
+  flex-direction: column;
   width: min(1160px, 95vw);
-  max-height: 93vh;
-  overflow: auto;
-  -webkit-overflow-scrolling: touch;
-  padding: clamp(14px, 1.9vh, 28px) clamp(12px, 2vw, 36px) 0;
+  max-height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
   color: var(--ink);
   background-color: var(--paper);
   background-image:
@@ -483,7 +492,23 @@ body:not([data-state="title"]) #titleScreen { opacity: 0; pointer-events: none; 
   font-size: clamp(15px, 1.45vw, 21px);
   line-height: 1.3em;
 }
-.sheet-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 1em; flex-wrap: wrap; border-bottom: 2.5px solid rgba(60, 40, 20, .55); padding: .1em 0 .45em; padding-right: 5.5em; }
+.sheet-head {
+  flex: 0 0 auto;
+  display: flex; justify-content: space-between; align-items: flex-end; gap: 1em; flex-wrap: wrap;
+  border-bottom: 2.5px solid rgba(60, 40, 20, .55);
+  padding: clamp(12px, 1.9vh, 24px) clamp(12px, 2vw, 36px) .45em;
+  padding-right: calc(clamp(12px, 2vw, 36px) + 5.2em);
+}
+/* only the guest cards scroll; header, status line and action bar stay put inside the viewport */
+.sheet-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding: .15em clamp(12px, 2vw, 36px) .55em;
+}
 .sheet-kicker { font-family: var(--mono); font-size: .58em; letter-spacing: .2em; color: #6b4b2a; text-transform: uppercase; }
 .sheet-title { margin: .05em 0 0; font-family: var(--hand); font-weight: 700; font-size: 2.05em; line-height: 1; color: #2a1c0e; }
 .sheet-right { text-align: right; font-family: var(--mono); font-size: .58em; letter-spacing: .14em; color: #6b4b2a; line-height: 1.7; }
@@ -544,18 +569,23 @@ body:not([data-state="title"]) #titleScreen { opacity: 0; pointer-events: none; 
 .rc-meta b { font-weight: 700; letter-spacing: .12em; opacity: .78; margin-right: .3em; }
 
 .fp-status {
+  flex: 0 0 auto;
   min-height: 1.5em;
-  margin: .35em .1em .2em;
+  margin: 0;
+  padding: .42em clamp(12px, 2vw, 36px) .35em;
   font-size: 1.02em;
+  line-height: 1.3em;
   color: #8f1f12;
   font-weight: 600;
+  background: #e6dbbf;
+  border-top: 1.5px solid rgba(60, 40, 20, .38);
 }
 .fp-bar {
-  position: sticky; bottom: 0; z-index: 4;
+  flex: 0 0 auto;
   display: flex; justify-content: space-between; align-items: center; gap: .7em; flex-wrap: wrap;
-  margin: 0 calc(-1 * clamp(12px, 2vw, 36px));
-  padding: .55em clamp(12px, 2vw, 36px) .8em;
-  background: linear-gradient(to top, #e2d6b8 0%, #e6dbbf 82%, rgba(230, 220, 192, 0) 100%);
+  margin: 0;
+  padding: .55em clamp(12px, 2vw, 36px) max(14px, env(safe-area-inset-bottom));
+  background: #e2d6b8;
   border-top: 2px solid rgba(60, 40, 20, .5);
 }
 .fp-sel { font-family: var(--mono); font-size: .6em; letter-spacing: .1em; color: #4a3620; }
@@ -566,6 +596,8 @@ body:not([data-state="title"]) #titleScreen { opacity: 0; pointer-events: none; 
   border: 2px solid #4a3620; border-radius: 4px;
   background: rgba(255, 250, 235, .55); color: #2a2116;
   padding: .22em .7em; cursor: pointer;
+  min-height: 44px;
+  touch-action: manipulation;
 }
 .fp-btn:hover { background: rgba(255, 250, 235, .9); }
 .fp-btn:disabled { opacity: .36; cursor: default; }
@@ -575,6 +607,8 @@ body:not([data-state="title"]) #titleScreen { opacity: 0; pointer-events: none; 
   border: 2px solid var(--red); border-radius: 4px;
   color: #8f1f12; background: rgba(161, 40, 27, .1);
   padding: .5em 1.1em; cursor: pointer;
+  min-height: 44px;
+  touch-action: manipulation;
 }
 .lock-btn:hover { background: rgba(161, 40, 27, .22); }
 .lock-btn:disabled { opacity: .32; cursor: default; }
@@ -802,12 +836,18 @@ body:not([data-state="title"]) #titleScreen { opacity: 0; pointer-events: none; 
 
 /* ---------------- narrow / portrait ---------------- */
 @media (max-width: 760px) {
-  .sheet { transform: none; font-size: clamp(15px, 4vw, 18px); padding: 14px 12px 0; width: 96vw; }
-  .sheet-head { padding-right: 5em; }
+  .sheet { transform: none; font-size: clamp(15px, 4vw, 18px); padding: 0; width: 96vw; height: 100%; max-height: 100%; }
+  .sheet-head { padding: 14px 12px .45em; padding-right: calc(12px + 5.2em); }
+  .sheet-scroll { padding: .1em 12px .5em; }
   .fp-row { grid-template-columns: 1fr; gap: 8px; }
   .fp-corridor { font-size: .52em; padding: .35em .2em; }
-  .fp-bar { margin: 0 -12px; padding: .5em 12px .7em; }
-  #floorplanOverlay { padding: 50px 1vmin 1vmin; }
+  .fp-status { padding: .4em 12px .32em; }
+  .fp-bar { flex-direction: column; align-items: stretch; gap: .35em; padding: .45em 12px max(14px, env(safe-area-inset-bottom)); }
+  .fp-sel { font-size: .66em; line-height: 1.25; }
+  .fp-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .fp-btn, .lock-btn { width: 100%; min-height: 46px; padding-left: .25em; padding-right: .25em; text-align: center; white-space: nowrap; }
+  .paper-close { height: 40px; }
+  #floorplanOverlay { padding: max(6px, env(safe-area-inset-top)) 0 0; }
 
   .ph-wrap { grid-template-columns: 1fr; width: 94vw; max-height: 92vh; overflow: auto; }
   .ph-board { overflow: visible; }

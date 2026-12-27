@@ -385,6 +385,7 @@
     html += '<div><div class="sheet-kicker">' + esc(L.kicker) + '</div><h2 class="sheet-title">' + esc(L.title) + '</h2></div>';
     html += '<div class="sheet-right"><div>' + esc(L.occupied) + '</div><div>' + esc(D.blocks[S.block].time) + ' · ' + esc(L.wrongSeals) + ' <b>' + S.mistakes + ' / 1</b></div></div>';
     html += '</div>';
+    html += '<div class="sheet-scroll" id="sheetScroll">';
     html += '<div class="sheet-rules"><span>' + esc(L.rule) + '</span><span class="quiet">' + esc(L.rule2) + '</span></div>';
     html += '<div class="fp-map">';
     html += '<div class="fp-edge"><span>' + esc(L.lot) + '</span><span>' + esc(L.lotWindows) + '</span></div>';
@@ -392,6 +393,7 @@
     html += '<div class="fp-corridor"><span>' + esc(L.corridor) + '</span></div>';
     html += '<div class="fp-row">' + roomCard('204') + roomCard('205') + roomCard('206') + '</div>';
     html += '<div class="fp-edge"><span>' + esc(L.alley) + '</span><span>' + esc(L.corridor ? '' : '') + '</span></div>';
+    html += '</div>';
     html += '</div>';
     html += '<div class="fp-status" id="fpStatus" aria-live="polite">' + esc(status) + '</div>';
     html += '<div class="fp-bar">';
@@ -401,7 +403,11 @@
     html += '<button class="fp-btn' + (sel && S.memo[sel] === '?' ? ' on' : '') + '" type="button" data-act="stamp-q"' + (hasSel ? '' : ' disabled') + '>' + L.stampQ + '</button>';
     html += '<button class="lock-btn" type="button" data-act="lock-room"' + (hasSel ? '' : ' disabled') + '>' + L.lock + '</button>';
     html += '</div></div>';
+    var prevScroll = $('sheetScroll');
+    var keepTop = prevScroll ? prevScroll.scrollTop : 0;
     $('floorplanSheet').innerHTML = html;
+    var nextScroll = $('sheetScroll');
+    if (nextScroll && keepTop) nextScroll.scrollTop = keepTop;
   }
 
   function lockRoom(r) {
