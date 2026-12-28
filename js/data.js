@@ -1,7 +1,7 @@
-/* NO VACANCY v0.2 — all game content (English-native, fixed scenario, zero RNG) */
+/* NO VACANCY v0.2.1 — all game content (English-native, fixed scenario, zero RNG) */
 window.GAME_DATA = {
   title: 'NO VACANCY',
-  version: '0.2',
+  version: '0.2.1',
 
   ui: {
     hook: '2 impostors broke in. Find the contradiction. Lock their doors.',

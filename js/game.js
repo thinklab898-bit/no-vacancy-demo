@@ -1,4 +1,4 @@
-/* NO VACANCY v0.2 — main game logic (fixed scenario, zero RNG) */
+/* NO VACANCY v0.2.1 — main game logic (fixed scenario, zero RNG) */
 (function () {
   'use strict';
 
@@ -154,6 +154,8 @@
   function stopRingTimers() {
     S.ringTimers.forEach(function (id) { clearTimeout(id); });
     S.ringTimers = [];
+    /* cutting the ring loop also cuts the bell audio that is sounding right now */
+    if (A && A.stopRing) A.stopRing();
   }
   function stopClock() {
     if (S.tickTimer) { clearInterval(S.tickTimer); S.tickTimer = null; }
@@ -327,6 +329,7 @@
 
   /* ---------- incoming calls ---------- */
   function startRing(r) {
+    if (S.locked[r]) return;             /* a sealed room can never ring */
     stopRingTimers();
     S.ringing = r;
     sync();
@@ -334,7 +337,7 @@
     if (S.overlay === 'phone') renderPhone();
     if (A) A.sfx.ring();
     var loop = function () {
-      if (S.ringing !== r || S.state !== 'playing') return;
+      if (S.ringing !== r || S.state !== 'playing' || S.locked[r]) return;
       if (A) A.sfx.ring();
       S.ringTimers.push(setTimeout(loop, 9000 / S.speed));
     };
@@ -509,14 +512,19 @@
       S.sealOrder.push(r);
       if (S.selectedRoom === r) S.selectedRoom = null;
       S.fpStatus = R.sealedLine;
+      /* a sealed room goes silent at once — whether locked from the floor plan or the phone:
+         cancel its ring loop + cut the bell audio, drop its live line, clear the ringing lamp */
+      var wasRinging = (S.ringing === r);
+      if (wasRinging) stopRing();
+      if (S.call && S.call.room === r) endCall();
       if (A) A.sfx.bolt();
       if (fromPhone) {
-        S.phoneStatus = R.sealedLine;
         endCall();
-        if (S.ringing === r) stopRing();
+        S.phoneStatus = R.sealedLine;
         speak(R.sealedLine, 4200);
         renderPhone();
       } else {
+        if (wasRinging) speak(R.sealedLine, 4200);
         renderFloorplan();
       }
       sync();
@@ -588,7 +596,7 @@
     sync();
   }
 
-  /* ---------- breach (second wrong seal): BREACH jump-cut -> evidence recap ---------- */
+  /* ---------- breach (second wrong seal): dead-black beat -> BREACH jump-cut -> evidence recap ---------- */
   function breach(r) {
     clearAllTimers();
     S.ringing = null; endCall();
@@ -608,27 +616,45 @@
     document.body.classList.remove('scare', 'scare-soft', 'boot', 'guide-on');
     void document.body.offsetWidth;
     document.body.classList.add(S.streamer ? 'scare-soft' : 'scare');
-    if (A) A.sfx.breachSlam();
-    S.timers.push(setTimeout(function () {
-      document.body.classList.remove('scare', 'scare-soft');
-    }, S.streamer ? 700 : 1400));
-
-    /* full-screen jump-cut: the grinning face at the glass (~1.1 s, tap/click to skip) */
-    $('cutSkip').textContent = O.skip;
-    var cut = $('breachCut');
-    cut.classList.remove('open'); void cut.offsetWidth; cut.classList.add('open');
-    document.body.classList.add('cutting');
-    S.breachTimer = setTimeout(finishBreach, 1100);
 
     hideSub();
+    $('cutSkip').textContent = O.skip;
+    var cut = $('breachCut');
+    cut.classList.remove('open', 'blackout', 'burst'); void cut.offsetWidth;
+    document.body.classList.add('cutting');
+
+    if (S.streamer) {
+      /* STREAMER MODE: softened cut — no dead-black, no zoom, no shake, soft flash, 0.30x sting */
+      cut.classList.add('open');
+      if (A) A.sfx.breachSlam();
+      S.timers.push(setTimeout(function () {
+        document.body.classList.remove('scare', 'scare-soft');
+      }, 700));
+      S.breachTimer = setTimeout(finishBreach, 1250);
+    } else {
+      /* normal: 0.25 s dead-black silence (sound + screen killed) -> explosive cut (~1.25 s, tap/click to skip) */
+      if (A && A.hush) A.hush(250);
+      cut.classList.add('open', 'blackout');
+      S.breachTimer = setTimeout(function () {
+        if (S.overlay !== 'breach') return;
+        cut.classList.remove('blackout');
+        cut.classList.add('burst');
+        if (A) A.sfx.breachSlam();
+        S.timers.push(setTimeout(function () {
+          document.body.classList.remove('scare', 'scare-soft');
+        }, 1400));
+        S.breachTimer = setTimeout(finishBreach, 1250);
+      }, 250);
+    }
+
     sync();
   }
 
   function finishBreach() {
     if (S.overlay !== 'breach') return;
     if (S.breachTimer) { clearTimeout(S.breachTimer); S.breachTimer = null; }
-    $('breachCut').classList.remove('open');
-    document.body.classList.remove('cutting');
+    $('breachCut').classList.remove('open', 'blackout', 'burst');
+    document.body.classList.remove('cutting', 'scare', 'scare-soft');
     S.overlay = 'gameover';
     renderBreachRecap();
     sync();
