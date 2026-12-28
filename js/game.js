@@ -1,4 +1,4 @@
-/* NO VACANCY — main game logic (fixed scenario, zero RNG) */
+/* NO VACANCY v0.2 — main game logic (fixed scenario, zero RNG) */
 (function () {
   'use strict';
 
@@ -6,7 +6,10 @@
   var A = window.NVAudio;
   function $(id) { return document.getElementById(id); }
 
-  var LS = { streamer: 'nv.streamer', sound: 'nv.sound', streak: 'nv.streak', best: 'nv.best', clears: 'nv.clears' };
+  var LS = {
+    streamer: 'nv.streamer', sound: 'nv.sound', speed: 'nv.speed',
+    streak: 'nv.streak', best: 'nv.best', clears: 'nv.clears', guide: 'nv.guide'
+  };
 
   function lsGet(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { window.localStorage.setItem(k, v); } catch (e) {} }
@@ -14,15 +17,23 @@
   var S = {
     streamer: lsGet(LS.streamer) === '1',
     muted: lsGet(LS.sound) === '0',
+    speed: lsGet(LS.speed) === '1' ? 2 : 1,
     state: 'title',          /* title | playing | gameover | ending */
     block: 0,
     blockToken: 0,
     blockStart: 0,
-    overlay: null,           /* null | cctv | floorplan | phone | warn | gameover | ending */
+    blockElapsed: 0,
+    fired: {},
+    lastTick: 0,
+    advancing: false,
+    tickTimer: null,
+    overlay: null,           /* null | cctv | floorplan | phone | warn | breach | gameover | ending */
     cam: 'hallway',
     cctvView: 'now',
     ringing: null,
     call: null,
+    connectTimer: null,
+    phoneStatus: '',
     selectedRoom: null,
     memo: {},
     locked: {},
@@ -36,15 +47,21 @@
     endedAt: 0,
     endStats: null,
     timers: [],
-    incomingTimers: [],
     ringTimers: [],
     subTimer: null,
-    bootTimer: null
+    bootTimer: null,
+    breachRoom: null,
+    breachTimer: null,
+    /* one-time 3-step guided beat */
+    guideOn: false,
+    guideSeen: lsGet(LS.guide) === '1',
+    guide: { cctv: false, rooms: false, phone: false, target: 'none' },
+    guideFinalTimer: null
   };
 
   var HOTSPOTS = ['hs-cam-hallway', 'hs-cam-parking', 'hs-cam-lobby', 'hs-cam-laundry', 'hs-floorplan', 'hs-phone'];
   var PRELOAD = [
-    'desk_base', 'ending_breach',
+    'desk_base', 'ending_breach', 'breach_face',
     'cam_hallway_normal', 'cam_hallway_anomaly', 'cam_parking_normal', 'cam_parking_anomaly',
     'cam_lobby_normal', 'cam_lobby_anomaly', 'cam_laundry_normal', 'cam_laundry_anomaly',
     'evidence/ev_201', 'evidence/ev_202', 'evidence/ev_203', 'evidence/ev_205'
@@ -73,6 +90,7 @@
     document.body.dataset.block = String(S.block);
     document.body.dataset.streamer = S.streamer ? 'on' : 'off';
     document.body.dataset.ringing = S.ringing ? '1' : '0';
+    document.body.dataset.guide = S.guide.target || 'none';
     var active = (S.state === 'playing' && !S.overlay);
     HOTSPOTS.forEach(function (id) { var el = $(id); if (el) el.disabled = !active; });
   }
@@ -87,27 +105,68 @@
   }
 
   function updateHud() {
-    $('hud-time').textContent = D.blocks[S.block] ? D.blocks[S.block].time : '01:00 AM';
+    $('hud-time').textContent = D.blocks[S.block] ? D.blocks[S.block].time : '02:30 AM';
     $('hud-shift').textContent = D.ui.hudShift;
+  }
+
+  /* ---------- one-time 3-step guided beat (soft amber ring + one short hint pill) ---------- */
+  function guideActive() { return S.state === 'playing' && S.guideOn; }
+  function firstMissingGuide() {
+    if (!S.guide.cctv) return 'cctv';
+    if (!S.guide.rooms) return 'rooms';
+    if (!S.guide.phone) return 'phone';
+    return 'final';
+  }
+  function setGuideTarget(t) {
+    S.guide.target = t || 'none';
+    document.body.dataset.guide = S.guide.target;
+    var G = D.guide;
+    var ring = $('guideRing'), pill = $('guidePill'), txt = $('guideText'), tap = $('guideTap');
+    if (ring) ring.setAttribute('data-target', S.guide.target);
+    var label = t === 'cctv' ? G.step1 : t === 'rooms' ? G.step2 : t === 'phone' ? G.step3 : t === 'final' ? G.final : '';
+    if (txt) txt.textContent = label;
+    if (pill) pill.classList.toggle('show', !!label);
+    document.body.classList.toggle('guide-on', !!label);
+    if (tap) tap.disabled = (t !== 'cctv');
+    if (S.guideFinalTimer) { clearTimeout(S.guideFinalTimer); S.guideFinalTimer = null; }
+    if (t === 'final') {
+      S.guideFinalTimer = setTimeout(function () { finishGuide(); }, 3600);
+    }
+  }
+  function guideAfterOverlay() {
+    if (!guideActive()) return;
+    setGuideTarget(firstMissingGuide());
+  }
+  function finishGuide() {
+    if (S.guideFinalTimer) { clearTimeout(S.guideFinalTimer); S.guideFinalTimer = null; }
+    var wasOn = S.guideOn;
+    S.guideOn = false;
+    S.guideSeen = true;
+    lsSet(LS.guide, '1');
+    setGuideTarget('none');
+    if (wasOn && S.state === 'playing' && !S.overlay) {
+      speak(D.blocks[S.block].startLine, 4600);
+    }
   }
 
   /* ---------- timers ---------- */
   function pushTimer(id) { S.timers.push(id); return id; }
-  function clearIncoming() {
-    S.incomingTimers.forEach(function (id) { clearTimeout(id); });
-    S.incomingTimers = [];
-  }
   function stopRingTimers() {
     S.ringTimers.forEach(function (id) { clearTimeout(id); });
     S.ringTimers = [];
   }
+  function stopClock() {
+    if (S.tickTimer) { clearInterval(S.tickTimer); S.tickTimer = null; }
+  }
   function clearAllTimers() {
     S.timers.forEach(function (id) { clearTimeout(id); });
     S.timers = [];
-    clearIncoming();
     stopRingTimers();
+    stopClock();
     if (S.subTimer) { clearTimeout(S.subTimer); S.subTimer = null; }
     if (S.bootTimer) { clearTimeout(S.bootTimer); S.bootTimer = null; }
+    if (S.guideFinalTimer) { clearTimeout(S.guideFinalTimer); S.guideFinalTimer = null; }
+    if (S.breachTimer) { clearTimeout(S.breachTimer); S.breachTimer = null; }
   }
 
   /* ---------- subtitle ---------- */
@@ -131,23 +190,30 @@
       el.classList.remove('open');
       if (id === 'warnOverlay' || id === 'gameoverOverlay' || id === 'endingOverlay') el.innerHTML = '';
     });
+    var cut = $('breachCut');
+    if (cut) cut.classList.remove('open');
+    document.body.classList.remove('cutting');
   }
 
   function resetShiftVars() {
     S.block = 0; S.blockToken++;
+    S.blockElapsed = 0; S.fired = {}; S.advancing = false;
     S.overlay = null; S.cam = 'hallway'; S.cctvView = 'now';
-    S.ringing = null; S.call = null;
+    S.ringing = null; endCall(); S.phoneStatus = '';
     S.selectedRoom = null; S.memo = {}; S.locked = {}; S.lockedAt = {};
     S.mistakes = 0; S.wrongRooms = []; S.sealOrder = []; S.lastWrong = null; S.fpStatus = '';
-    S.endStats = null; S.endedAt = 0;
+    S.endStats = null; S.endedAt = 0; S.breachRoom = null;
+    S.guide = { cctv: false, rooms: false, phone: false, target: 'none' };
   }
 
   function showTitle() {
     clearAllTimers();
     S.ringing = null; endCall();
+    S.guideOn = false;
+    setGuideTarget('none');
     if (A) A.sfx.cctvOff();
     closeAllPanels();
-    document.body.classList.remove('scare', 'scare-soft', 'boot');
+    document.body.classList.remove('scare', 'scare-soft', 'boot', 'guide-on');
     resetShiftVars();
     S.state = 'title';
     S.startAt = 0;
@@ -159,7 +225,8 @@
     sync();
   }
 
-  function startShift() {
+  function startShift(fromRetry) {
+    if (fromRetry && S.guideOn) finishGuide();
     if (A) {
       A.unlock();
       A.setStreamer(S.streamer);
@@ -168,83 +235,97 @@
     clearAllTimers();
     closeAllPanels();
     if (A) A.sfx.cctvOff();
-    document.body.classList.remove('scare', 'scare-soft', 'boot');
+    document.body.classList.remove('scare', 'scare-soft', 'boot', 'guide-on');
     resetShiftVars();
     S.state = 'playing';
     S.startAt = Date.now();
     S.blockStart = Date.now();
+    S.lastTick = Date.now();
     if (A) A.startAmbience();
     setScene('desk_base');
     $('fade').classList.remove('on');
     $('fadeTime').textContent = '';
     hideSub();
     updateHud();
+    S.guideOn = !S.guideSeen;
+    if (S.guideOn) {
+      /* the 1-time guided beat: step 1 pulses the CRT monitor right away */
+      setGuideTarget('cctv');
+    } else {
+      setGuideTarget('none');
+      /* the yellow/orange hint glow: the first 3 seconds only */
+      document.body.classList.add('boot');
+      S.bootTimer = setTimeout(function () {
+        document.body.classList.remove('boot');
+        S.bootTimer = null;
+      }, 3000 / S.speed);
+    }
     sync();
-    /* the yellow/orange hint glow: the first 3 seconds only */
-    document.body.classList.add('boot');
-    S.bootTimer = setTimeout(function () {
-      document.body.classList.remove('boot');
-      S.bootTimer = null;
-    }, 3000);
     startBlock(0);
-    pushTimer(setTimeout(function () {
-      if (S.state === 'playing') speak(D.blocks[0].startLine, 5200);
-    }, 650));
+    startClock();
+    if (!S.guideOn) {
+      pushTimer(setTimeout(function () {
+        if (S.state === 'playing' && !S.overlay) speak(D.blocks[0].startLine, 5200);
+      }, 650));
+    }
+  }
+
+  /* ---------- clock (tick engine: supports live 2× speed) ---------- */
+  function startClock() {
+    stopClock();
+    S.lastTick = Date.now();
+    S.tickTimer = setInterval(tickClock, 200);
+  }
+  function tickClock() {
+    var now = Date.now();
+    var dt = now - (S.lastTick || now);
+    S.lastTick = now;
+    if (S.state !== 'playing' || S.advancing) return;
+    if (dt <= 0) return;
+    S.blockElapsed += dt * S.speed;
+    var evs = D.blocks[S.block].incoming;
+    for (var i = 0; i < evs.length; i++) {
+      if (!S.fired[i] && S.blockElapsed >= evs[i].at * 1000) {
+        S.fired[i] = true;
+        if (S.state === 'playing' && !S.locked[evs[i].room] && !S.call) startRing(evs[i].room);
+      }
+    }
+    if (S.block < 2 && S.blockElapsed >= D.blockDur[S.block] * 1000) advanceBlock();
   }
 
   /* ---------- clock blocks ---------- */
   function startBlock(b) {
     S.block = b;
     S.blockToken++;
-    var token = S.blockToken;
     S.blockStart = Date.now();
+    S.blockElapsed = 0; S.fired = {}; S.advancing = false; S.lastTick = Date.now();
     if (S.call) endCall();
     if (S.ringing) { S.ringing = null; stopRingTimers(); }
-    clearIncoming();
     sync();
     updateHud();
-    scheduleIncoming(b, token);
-    if (b < 2) {
-      S.timers.push(setTimeout(function () {
-        if (S.blockToken === token) advanceBlock();
-      }, D.blockDur[b] * 1000));
-    }
     if (S.overlay === 'cctv') renderCctv();
     if (S.overlay === 'floorplan') renderFloorplan();
     if (S.overlay === 'phone') renderPhone();
   }
 
   function advanceBlock() {
-    if (S.state !== 'playing' || S.block >= 2) return;
+    if (S.state !== 'playing' || S.block >= 2 || S.advancing) return;
+    S.advancing = true;
     var next = S.block + 1;
     var blk = D.blocks[next];
     $('fadeTime').textContent = blk.time;
     $('fade').classList.add('on');
     if (A) A.sfx.timebell();
     pushTimer(setTimeout(function () {
-      if (S.state !== 'playing') return;
+      if (S.state !== 'playing') { S.advancing = false; return; }
       startBlock(next);
       $('fadeTime').textContent = '';
-      pushTimer(setTimeout(function () { $('fade').classList.remove('on'); }, 380));
-      if (S.overlay === 'warn') { /* keep warning on top */ }
+      pushTimer(setTimeout(function () { $('fade').classList.remove('on'); }, 380 / S.speed));
       speak(blk.startLine, 5600);
-    }, 1000));
+    }, 1000 / S.speed));
   }
 
   /* ---------- incoming calls ---------- */
-  function scheduleIncoming(blockIdx, token) {
-    clearIncoming();
-    D.blocks[blockIdx].incoming.forEach(function (ev) {
-      var id = setTimeout(function () {
-        if (S.state !== 'playing' || S.blockToken !== token || S.block !== blockIdx) return;
-        if (S.locked[ev.room]) return;
-        if (S.call) return;
-        startRing(ev.room);
-      }, ev.at * 1000);
-      S.incomingTimers.push(id);
-    });
-  }
-
   function startRing(r) {
     stopRingTimers();
     S.ringing = r;
@@ -255,9 +336,9 @@
     var loop = function () {
       if (S.ringing !== r || S.state !== 'playing') return;
       if (A) A.sfx.ring();
-      S.ringTimers.push(setTimeout(loop, 9000));
+      S.ringTimers.push(setTimeout(loop, 9000 / S.speed));
     };
-    S.ringTimers.push(setTimeout(loop, 9000));
+    S.ringTimers.push(setTimeout(loop, 9000 / S.speed));
   }
   function stopRing() {
     S.ringing = null;
@@ -269,13 +350,15 @@
   /* ---------- CCTV overlay ---------- */
   function cctvStateFor(camKey, block, view) {
     var def = D.cams[camKey];
-    if (view === 'now') return def.states[block];
-    if (block <= 0) return def.states[0];
-    return def.states[block - 1];
+    var idx = view === 'now' ? block + 1 : block;
+    if (idx < 0) idx = 0;
+    if (idx > def.states.length - 1) idx = def.states.length - 1;
+    return def.states[idx];
   }
 
   function openCctv(camKey) {
     if (!canAct() || !D.cams[camKey]) return;
+    if (guideActive()) S.guide.cctv = true;
     S.overlay = 'cctv';
     S.cam = camKey;
     S.cctvView = 'now';
@@ -302,7 +385,7 @@
     img.setAttribute('alt', 'Camera ' + def.num + ', ' + def.name + ', ' + (isNow ? 'live now' : 'one hour ago'));
     $('cctvCam').textContent = 'CAM ' + def.num + ' · ' + def.name;
     var curTime = D.blocks[S.block].time;
-    var agoTime = S.block > 0 ? D.blocks[S.block - 1].time : '12:00 AM';
+    var agoTime = D.blocks[S.block].agoTime || (S.block > 0 ? D.blocks[S.block - 1].time : '01:00 AM');
     $('cctvTime').textContent = isNow ? curTime : agoTime;
     $('cctvMode').textContent = isNow ? 'NOW' : '1H AGO';
     var bn = $('btn-now'), ba = $('btn-ago');
@@ -316,6 +399,7 @@
   /* ---------- floor plan overlay ---------- */
   function openFloorplan() {
     if (!canAct()) return;
+    if (guideActive()) S.guide.rooms = true;
     S.overlay = 'floorplan';
     S.selectedRoom = null;
     S.fpStatus = '';
@@ -392,7 +476,7 @@
     html += '<div class="fp-row">' + roomCard('201') + roomCard('202') + roomCard('203') + '</div>';
     html += '<div class="fp-corridor"><span>' + esc(L.corridor) + '</span></div>';
     html += '<div class="fp-row">' + roomCard('204') + roomCard('205') + roomCard('206') + '</div>';
-    html += '<div class="fp-edge"><span>' + esc(L.alley) + '</span><span>' + esc(L.corridor ? '' : '') + '</span></div>';
+    html += '<div class="fp-edge"><span>' + esc(L.alley) + '</span><span></span></div>';
     html += '</div>';
     html += '</div>';
     html += '<div class="fp-status" id="fpStatus" aria-live="polite">' + esc(status) + '</div>';
@@ -410,8 +494,11 @@
     if (nextScroll && keepTop) nextScroll.scrollTop = keepTop;
   }
 
+  /* Seal a room — works from the floor plan AND from the phone's fixed LOCK shortcut. */
   function lockRoom(r) {
-    if (S.overlay !== 'floorplan' || !r || S.locked[r] || !D.rooms[r]) return;
+    if (!r || !D.rooms[r] || S.locked[r] || S.state !== 'playing') return;
+    var fromPhone = (S.overlay === 'phone');
+    if (S.overlay !== 'floorplan' && !fromPhone) return;
     var R = D.rooms[r];
     var sec = Math.floor((Date.now() - S.blockStart) / 1000);
     var clk = clockStr(S.block, sec);
@@ -423,19 +510,26 @@
       if (S.selectedRoom === r) S.selectedRoom = null;
       S.fpStatus = R.sealedLine;
       if (A) A.sfx.bolt();
-      renderFloorplan();
+      if (fromPhone) {
+        S.phoneStatus = R.sealedLine;
+        endCall();
+        if (S.ringing === r) stopRing();
+        speak(R.sealedLine, 4200);
+        renderPhone();
+      } else {
+        renderFloorplan();
+      }
       sync();
       var count = Object.keys(S.locked).length;
       if (count >= D.fakes.length) {
         pushTimer(setTimeout(function () {
           if (S.state !== 'playing') return;
-          if (S.overlay === 'floorplan') {
-            $('floorplanOverlay').classList.remove('open');
-            S.overlay = null;
-            sync();
-          }
+          if (S.overlay === 'floorplan') $('floorplanOverlay').classList.remove('open');
+          if (S.overlay === 'phone') $('phoneOverlay').classList.remove('open');
+          S.overlay = null;
+          sync();
           ending();
-        }, 1700));
+        }, 1500));
       }
       return;
     }
@@ -446,13 +540,21 @@
     S.lastWrong = r;
     S.selectedRoom = null;
     S.fpStatus = '';
-    $('floorplanOverlay').classList.remove('open');
+    if (fromPhone) { endCall(); $('phoneOverlay').classList.remove('open'); }
+    else $('floorplanOverlay').classList.remove('open');
     S.overlay = null;
     if (S.mistakes < 2) {
       showWarn(r);
     } else {
       breach(r);
     }
+  }
+
+  function missedHtml(room, lead) {
+    var R = D.rooms[room];
+    if (!R || !R.missed) return '';
+    return '<div class="missed"><span class="missed-lead">' + esc(lead) + '</span><ul>' +
+      R.missed.map(function (m) { return '<li>' + esc(m) + '</li>'; }).join('') + '</ul></div>';
   }
 
   /* ---------- warning (first wrong seal) ---------- */
@@ -470,6 +572,7 @@
         '<figure class="ev-paper"><span class="ev-p-num">ROOM ' + r + ' · ' + esc(R.name) + '</span><span class="ev-p-name">' + esc(R.quirk) + '</span><span class="ev-p-line">CAR: ' + esc(R.car) + '</span><span class="ev-p-line">WINDOW: ' + esc(R.window) + '</span></figure>' +
       '</div>' +
       '<p class="result-reason">' + esc(R.wrongReason) + '</p>' +
+      missedHtml(r, W.missedLead) +
       '<div class="result-actions"><button class="ghost-btn" type="button" data-act="continue">' + esc(W.continue) + '</button></div>' +
       '</div>';
     $('warnOverlay').classList.add('open');
@@ -485,19 +588,16 @@
     sync();
   }
 
-  /* ---------- breach (second wrong seal) ---------- */
+  /* ---------- breach (second wrong seal): BREACH jump-cut -> evidence recap ---------- */
   function breach(r) {
     clearAllTimers();
     S.ringing = null; endCall();
     S.state = 'gameover';
-    S.overlay = 'gameover';
+    S.overlay = 'breach';
     S.endedAt = Date.now();
+    S.breachRoom = r;
     var R = D.rooms[r];
     var O = D.overUi;
-    var ev = R.wrongEvidence;
-    var sec = Math.floor((S.endedAt - S.blockStart) / 1000);
-    var clk = clockStr(S.block, sec);
-    var logLine = clk + ' AM — ' + R.breachLog;
 
     lsSet(LS.streak, '0');   /* a breach breaks the streak */
 
@@ -505,31 +605,62 @@
     var img = $('scene');
     img.classList.remove('enter'); void img.offsetWidth; img.classList.add('enter');
 
-    document.body.classList.remove('scare', 'scare-soft', 'boot');
+    document.body.classList.remove('scare', 'scare-soft', 'boot', 'guide-on');
     void document.body.offsetWidth;
     document.body.classList.add(S.streamer ? 'scare-soft' : 'scare');
-    if (A) A.sfx.stinger();
+    if (A) A.sfx.breachSlam();
     S.timers.push(setTimeout(function () {
       document.body.classList.remove('scare', 'scare-soft');
-    }, S.streamer ? 950 : 1600));
+    }, S.streamer ? 700 : 1400));
 
-    $('gameoverOverlay').innerHTML = '<div class="result-card">' +
+    /* full-screen jump-cut: the grinning face at the glass (~1.1 s, tap/click to skip) */
+    $('cutSkip').textContent = O.skip;
+    var cut = $('breachCut');
+    cut.classList.remove('open'); void cut.offsetWidth; cut.classList.add('open');
+    document.body.classList.add('cutting');
+    S.breachTimer = setTimeout(finishBreach, 1100);
+
+    hideSub();
+    sync();
+  }
+
+  function finishBreach() {
+    if (S.overlay !== 'breach') return;
+    if (S.breachTimer) { clearTimeout(S.breachTimer); S.breachTimer = null; }
+    $('breachCut').classList.remove('open');
+    document.body.classList.remove('cutting');
+    S.overlay = 'gameover';
+    renderBreachRecap();
+    sync();
+  }
+
+  function renderBreachRecap() {
+    var r = S.breachRoom;
+    var R = D.rooms[r];
+    var O = D.overUi;
+    var ev = R.wrongEvidence;
+    var sec = Math.floor((S.endedAt - S.blockStart) / 1000);
+    var clk = clockStr(S.block, sec);
+    var logLine = clk + ' AM — ' + R.breachLog;
+    var culprits = '<div class="missed culprits"><span class="missed-lead">' + esc(O.culpritsLead) + '</span><ul>' +
+      D.fakes.map(function (f) { return '<li>' + esc(D.rooms[f].clue) + '</li>'; }).join('') + '</ul></div>';
+
+    $('gameoverOverlay').innerHTML = '<div class="result-card recap">' +
       '<div class="result-kicker">' + esc(O.kicker) + ' · ' + clk + ' AM</div>' +
       '<h2 class="result-title">' + esc(O.title) + '</h2>' +
       '<p class="result-sub">' + esc(O.sub) + '</p>' +
       '<div class="ev-row">' +
         '<figure class="ev-card"><img src="' + ev.src + '" alt="Camera evidence"><figcaption class="ev-tag">' + esc(ev.cap) + '</figcaption></figure>' +
-        '<figure class="ev-paper"><span class="ev-p-num">THE DOOR YOU SEALED · ROOM ' + r + '</span><span class="ev-p-name">' + esc(R.name) + '</span><span class="ev-p-name">' + esc(R.quirk) + '</span><span class="ev-p-line">CAR: ' + esc(R.car) + '</span></figure>' +
+        '<figure class="ev-paper"><span class="ev-p-num">' + esc(O.evidenceKicker) + ' · ROOM ' + r + '</span><span class="ev-p-name">' + esc(R.name) + '</span><span class="ev-p-name">' + esc(R.quirk) + '</span><span class="ev-p-line">CAR: ' + esc(R.car) + '</span></figure>' +
       '</div>' +
       '<p class="result-reason">' + esc(R.wrongReason) + '</p>' +
+      '<div class="missed-row">' + missedHtml(r, O.missedLead) + culprits + '</div>' +
       '<div class="night-log" id="nightLog"><span class="nl-lead">' + esc(O.logLead) + '</span>' + esc(logLine) + '</div>' +
       '<div class="result-actions">' +
         '<button class="ghost-btn" type="button" data-act="retry">' + esc(O.retry) + '</button>' +
         '<button class="text-btn" type="button" data-act="title">' + esc(O.toTitle) + '</button>' +
       '</div></div>';
     $('gameoverOverlay').classList.add('open');
-    hideSub();
-    sync();
   }
 
   /* ---------- ending (06:00 AM · ALL CLEAR) ---------- */
@@ -592,6 +723,7 @@
   /* ---------- phone overlay ---------- */
   function openPhone() {
     if (!canAct()) return;
+    if (guideActive()) S.guide.phone = true;
     S.overlay = 'phone';
     renderPhone();
     $('phoneOverlay').classList.add('open');
@@ -599,16 +731,20 @@
     sync();
   }
 
-  function endCall() { S.call = null; }
+  function endCall() {
+    if (S.connectTimer) { clearTimeout(S.connectTimer); S.connectTimer = null; }
+    S.call = null;
+  }
 
   function renderPhone() {
     var P = D.phoneUi;
     var ring = S.ringing;
     var call = S.call;
+    var connecting = !!(call && call.connecting);
     var html = '';
 
     html += '<div class="ph-board">';
-    html += '<div class="ph-head"><span>' + esc(P.kicker) + '</span><span>' + esc(D.blocks[S.block].time) + '</span></div>';
+    html += '<div class="ph-head"><span class="ph-kicker">' + esc(P.kicker) + '</span><span>' + esc(D.blocks[S.block].time) + '</span></div>';
     html += '<div class="ph-incoming' + (ring ? ' on' : '') + '" id="phIncoming">' +
       (ring ? '☎ ' + esc(P.incoming) + ' — ROOM ' + ring + ' [' + esc(P.ringing) + ']' : '&nbsp;') + '</div>';
     html += '<div class="ph-lines">';
@@ -634,7 +770,8 @@
     var titleTxt, stateCls, stateTxt;
     if (call) {
       titleTxt = 'LINE ' + call.room + ' — ' + D.rooms[call.room].name;
-      stateCls = 'st-on'; stateTxt = P.onLine;
+      stateCls = connecting ? 'st-ring' : 'st-on';
+      stateTxt = connecting ? P.ringing : P.onLine;
     } else if (ring) {
       titleTxt = 'LINE ' + ring + ' — ' + D.rooms[ring].name;
       stateCls = 'st-ring'; stateTxt = P.ringing;
@@ -642,32 +779,51 @@
       titleTxt = P.noRoom; stateCls = 'st-idle'; stateTxt = P.idle;
     }
     html += '<div class="ph-sheet-head"><span class="ph-line-title">' + esc(titleTxt) + '</span><span class="ph-line-state ' + stateCls + '">' + esc(stateTxt) + '</span></div>';
+
+    html += '<div class="ph-scroll" id="phScroll">';
     html += '<div class="ph-transcript" id="phTranscript" aria-live="polite">';
     if (call) {
+      if (S.phoneStatus && !connecting) html += '<p class="ln ln-sys ln-sealed">— ' + esc(S.phoneStatus) + '</p>';
       call.entries.forEach(function (e) {
         if (e.who === 'sys') html += '<p class="ln ln-sys">— ' + esc(e.text) + '</p>';
         else if (e.who === 'desk') html += '<p class="ln ln-desk"><span class="ln-who">' + esc(P.desk) + '</span>“' + esc(e.text) + '”</p>';
         else html += '<p class="ln ln-room"><span class="ln-who">' + call.room + '</span>“' + esc(e.text) + '”</p>';
       });
+      if (connecting) {
+        html += '<p class="ln ln-sys ln-connecting">— ' + (call.kind === 'in'
+          ? ('Room ' + call.room + ' — ' + P.connecting + '.')
+          : (P.dialing + call.room + '… ' + P.connecting + '.')) + '</p>';
+      }
     } else if (ring) {
       html += '<p class="ln ln-welcome"><b>' + esc(P.incoming) + ' · ' + esc(P.ringing) + '</b>Room ' + ring + ' — ' + esc(D.rooms[ring].name) + ' is ringing the desk. Press the RINGING line to answer — or dial another room.</p>';
     } else {
       html += '<p class="ln ln-welcome"><b>' + esc(P.idleTitle) + '</b>' + esc(P.idleText) + '</p>';
+      if (S.phoneStatus) html += '<p class="ln ln-sys ln-sealed">— ' + esc(S.phoneStatus) + '</p>';
     }
     html += '</div>';
+
     html += '<div class="ph-questions">';
-    ['q1', 'q2'].forEach(function (q) {
-      var asked = !!(call && call.asked[q]);
-      var dis = (!call || asked) ? ' disabled' : '';
-      html += '<button class="q-btn" type="button" data-q="' + q + '"' + dis + '>“' + esc(D.questions[q]) + '”' + (asked ? ' — ' + esc(P.asked) : '') + '</button>';
+    D.questions.forEach(function (q, i) {
+      var asked = !!(call && call.asked[q.id]);
+      var dis = (!call || connecting || asked) ? ' disabled' : '';
+      html += '<button class="q-btn' + (asked ? ' asked' : '') + '" type="button" data-q="' + q.id + '"' + dis + '>' +
+        '<span class="q-tag">' + (i + 1) + ' · ' + esc(q.tag) + '</span>' +
+        '<span class="q-txt">“' + esc(q.q) + '”</span>' +
+        (asked ? '<span class="q-asked"> — ' + esc(P.asked) + '</span>' : '') + '</button>';
     });
     html += '</div>';
-    html += '<div class="ph-actions"><button class="hangup-btn" type="button" data-act="hangup"' + (call ? '' : ' disabled') + '>' + esc(P.hangup) + '</button></div>';
+    html += '</div>';
+
+    html += '<div class="ph-actions">';
+    html += '<button class="lock-call-btn" type="button" data-act="lock-call"' + ((call && !connecting && !S.locked[call.room]) ? '' : ' disabled') + '>' +
+      esc(P.lockCall) + (call ? ' ' + call.room : '') + '</button>';
+    html += '<button class="hangup-btn" type="button" data-act="hangup"' + (call ? '' : ' disabled') + '>' + esc(P.hangup) + '</button>';
+    html += '</div>';
     html += '</div>';
 
     $('phonePanel').innerHTML = html;
-    var tr = $('phTranscript');
-    if (tr) tr.scrollTop = tr.scrollHeight;
+    var sc = $('phScroll');
+    if (sc) sc.scrollTop = sc.scrollHeight;
   }
 
   function pickLine(r) {
@@ -675,25 +831,33 @@
     var wasRing = (S.ringing === r);
     if (S.call) endCall();
     if (wasRing) stopRing();
-    var R = D.rooms[r];
-    var entries = [];
-    if (!wasRing) {
-      entries.push({ who: 'sys', text: D.phoneUi.dialing + r + '…' });
-      if (A) A.sfx.dial();
-    }
-    entries.push({ who: 'room', text: R.greet[S.block] });
-    S.call = { room: r, kind: wasRing ? 'in' : 'out', asked: { q1: false, q2: false }, entries: entries };
-    if (A) A.sfx.handset();
+    S.phoneStatus = '';
+    S.call = { room: r, kind: wasRing ? 'in' : 'out', asked: {}, entries: [], connecting: true };
+    if (A) { if (!wasRing) A.sfx.dial(); A.sfx.handset(); }
+    renderPhone();
+    S.connectTimer = setTimeout(connectCall, 520 / S.speed);
+  }
+
+  /* the short dial / ring beat — tap anywhere on the sheet to skip it instantly */
+  function connectCall() {
+    if (S.connectTimer) { clearTimeout(S.connectTimer); S.connectTimer = null; }
+    if (S.overlay !== 'phone' || !S.call || !S.call.connecting) return;
+    var r = S.call.room;
+    S.call.connecting = false;
+    S.call.entries.push({ who: 'room', text: D.rooms[r].greet[S.block] });
+    if (A) A.sfx.tick();
     renderPhone();
   }
 
-  function askQ(q) {
-    if (S.overlay !== 'phone' || !S.call || (q !== 'q1' && q !== 'q2')) return;
-    if (S.call.asked[q]) return;
+  function askQ(id) {
+    if (S.overlay !== 'phone' || !S.call || S.call.connecting) return;
+    var q = null;
+    for (var i = 0; i < D.questions.length; i++) if (D.questions[i].id === id) q = D.questions[i];
+    if (!q || S.call.asked[id]) return;
     var r = S.call.room;
-    S.call.asked[q] = true;
-    S.call.entries.push({ who: 'desk', text: D.questions[q] });
-    S.call.entries.push({ who: 'room', text: D.rooms[r][q][S.block] });
+    S.call.asked[id] = true;
+    S.call.entries.push({ who: 'desk', text: q.q });
+    S.call.entries.push({ who: 'room', text: D.rooms[r][id][S.block] });
     if (A) A.sfx.tick();
     renderPhone();
   }
@@ -707,7 +871,7 @@
 
   /* ---------- overlay close ---------- */
   function closeOverlay() {
-    if (!S.overlay || S.overlay === 'warn' || S.overlay === 'gameover' || S.overlay === 'ending') return;
+    if (!S.overlay || S.overlay === 'warn' || S.overlay === 'breach' || S.overlay === 'gameover' || S.overlay === 'ending') return;
     var o = S.overlay;
     if (o === 'cctv') {
       if (A) A.sfx.cctvOff();
@@ -722,6 +886,7 @@
     }
     S.overlay = null;
     sync();
+    guideAfterOverlay();
   }
 
   /* ---------- static UI text ---------- */
@@ -736,8 +901,14 @@
     $('stState').textContent = S.streamer ? U.on : U.off;
     $('btn-streamer').classList.toggle('on', S.streamer);
     $('btn-streamer').setAttribute('aria-pressed', String(S.streamer));
+    $('spLbl').textContent = U.speed;
+    $('spState').textContent = S.speed === 2 ? U.on : U.off;
+    $('btn-speed').classList.toggle('on', S.speed === 2);
+    $('btn-speed').setAttribute('aria-pressed', String(S.speed === 2));
     $('btn-sound').textContent = S.muted ? '♪ OFF' : '♪ ON';
     $('btn-sound').setAttribute('aria-pressed', String(!S.muted));
+    $('guideSkip').textContent = D.guide.skip;
+    $('guideTap').setAttribute('aria-label', U.ariaMonitor);
     $('hs-cam-hallway').setAttribute('aria-label', U.ariaCams.hallway);
     $('hs-cam-parking').setAttribute('aria-label', U.ariaCams.parking);
     $('hs-cam-lobby').setAttribute('aria-label', U.ariaCams.lobby);
@@ -755,8 +926,14 @@
 
   /* ---------- events ---------- */
   function bind() {
-    $('btn-start').addEventListener('click', startShift);
+    $('btn-start').addEventListener('click', function () { startShift(false); });
 
+    $('btn-speed').addEventListener('click', function () {
+      S.speed = (S.speed === 2) ? 1 : 2;
+      lsSet(LS.speed, S.speed === 2 ? '1' : '0');
+      if (A) A.sfx.tick();
+      applyUi();
+    });
     $('btn-streamer').addEventListener('click', function () {
       S.streamer = !S.streamer;
       lsSet(LS.streamer, S.streamer ? '1' : '0');
@@ -779,9 +956,14 @@
     }
     $('hs-floorplan').addEventListener('click', openFloorplan);
     $('hs-phone').addEventListener('click', openPhone);
+    $('guideTap').addEventListener('click', function () { openCctv('hallway'); });
+    $('guideSkip').addEventListener('click', function (e) { e.stopPropagation(); finishGuide(); });
 
     $('btn-now').addEventListener('click', function () { setCctvView('now'); });
     $('btn-ago').addEventListener('click', function () { setCctvView('ago'); });
+
+    /* BREACH jump-cut: tap / click anywhere to skip straight to the recap */
+    $('breachCut').addEventListener('click', function () { finishBreach(); });
 
     /* click delegation: data-act first, then room card / phone line / question */
     document.addEventListener('click', function (e) {
@@ -793,9 +975,13 @@
         var act = actEl.getAttribute('data-act');
         if (act === 'close') { closeOverlay(); return; }
         if (act === 'continue') { continueWarn(); return; }
-        if (act === 'retry' || act === 'again') { startShift(); return; }
+        if (act === 'retry' || act === 'again') { startShift(true); return; }
         if (act === 'title') { showTitle(); return; }
         if (act === 'hangup') { hangup(); return; }
+        if (act === 'lock-call') {
+          if (S.overlay === 'phone' && S.call && !S.call.connecting) lockRoom(S.call.room);
+          return;
+        }
         if (act === 'stamp-ok') { toggleStamp('ok'); return; }
         if (act === 'stamp-q') { toggleStamp('?'); return; }
         if (act === 'lock-room') { if (S.overlay === 'floorplan' && S.selectedRoom) lockRoom(S.selectedRoom); return; }
@@ -810,6 +996,8 @@
         if (ln) { if (!ln.disabled) pickLine(ln.getAttribute('data-line')); return; }
         var qb = t.closest('[data-q]');
         if (qb) { if (!qb.disabled) askQ(qb.getAttribute('data-q')); return; }
+        /* tap the sheet during the dial/ring beat to skip it instantly */
+        if (S.call && S.call.connecting && t.closest('#phonePanel')) { connectCall(); return; }
       }
     });
 
@@ -821,6 +1009,10 @@
     });
 
     document.addEventListener('keydown', function (e) {
+      if (S.overlay === 'breach') {
+        if (e.key === 'Escape' || e.key === ' ' || e.key === 'Enter') { finishBreach(); }
+        return;
+      }
       if (e.key === 'Escape') closeOverlay();
     });
   }

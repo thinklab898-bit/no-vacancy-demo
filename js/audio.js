@@ -94,21 +94,22 @@
     var lg = ctx.createGain(); lg.gain.value = 0.035;
     lfo.connect(lg); lg.connect(rg.gain); lfo.start();
 
-    /* fluorescent 60 Hz hum — barely there */
+    /* fluorescent 60 Hz hum — barely there, low-passed so it never drones (no ear fatigue) */
     var h1 = ctx.createOscillator(); h1.type = 'sine'; h1.frequency.value = 60;
-    var g1 = ctx.createGain(); g1.gain.value = 0.0035;
-    h1.connect(g1); g1.connect(out); h1.start();
+    var g1 = ctx.createGain(); g1.gain.value = 0.0018;
+    var hlp = ctx.createBiquadFilter(); hlp.type = 'lowpass'; hlp.frequency.value = 180; hlp.Q.value = 0.2;
+    h1.connect(hlp); hlp.connect(g1); g1.connect(out); h1.start();
     var h2 = ctx.createOscillator(); h2.type = 'triangle'; h2.frequency.value = 120;
-    var g2 = ctx.createGain(); g2.gain.value = 0.0012;
+    var g2 = ctx.createGain(); g2.gain.value = 0.0005;
     h2.connect(g2); g2.connect(out); h2.start();
     nodes.humGain = g1;
 
-    /* low room tone */
+    /* low room tone — very soft */
     var d1 = ctx.createOscillator(); d1.type = 'sine'; d1.frequency.value = 42;
-    var dg1 = ctx.createGain(); dg1.gain.value = 0.012;
+    var dg1 = ctx.createGain(); dg1.gain.value = 0.007;
     d1.connect(dg1); dg1.connect(out); d1.start();
     var d2 = ctx.createOscillator(); d2.type = 'sine'; d2.frequency.value = 57;
-    var dg2 = ctx.createGain(); dg2.gain.value = 0.005;
+    var dg2 = ctx.createGain(); dg2.gain.value = 0.0025;
     d2.connect(dg2); dg2.connect(out); d2.start();
   }
 
@@ -352,6 +353,66 @@
     n.start(t); n.stop(t + 1.0);
   }
 
+  /* BREACH jump-cut: harsh metallic lock slam + eerie distorted chuckle-sting.
+     STREAMER MODE dials it down smoothly (level 0.32, no harsh highs). */
+  function breachSlam() {
+    if (!ctx) return;
+    var t = now() + 0.01;
+    var level = streamer ? 0.32 : 1.0;
+
+    /* 1) steel door bolt slammed shut: low thump + clang + rattle */
+    var o = ctx.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(160, t);
+    o.frequency.exponentialRampToValueAtTime(32, t + 0.28);
+    var og = ctx.createGain();
+    og.gain.setValueAtTime(0.0001, t);
+    og.gain.exponentialRampToValueAtTime(0.55 * level, t + 0.008);
+    og.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
+    o.connect(og); og.connect(out());
+    o.start(t); o.stop(t + 0.65);
+
+    var n = ctx.createBufferSource(); n.buffer = makeNoise(0.5, 'white');
+    var bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1900; bp.Q.value = 1.4;
+    var ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.0001, t);
+    ng.gain.exponentialRampToValueAtTime(0.34 * level, t + 0.005);
+    ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+    n.connect(bp); bp.connect(ng); ng.connect(out());
+    n.start(t); n.stop(t + 0.3);
+
+    [523.25, 784, 1174.7].forEach(function (f, i) {
+      var m = ctx.createOscillator(); m.type = 'square'; m.frequency.value = f * (1 + i * 0.013);
+      var mg = ctx.createGain();
+      mg.gain.setValueAtTime(0.0001, t);
+      mg.gain.exponentialRampToValueAtTime(0.05 * level, t + 0.006);
+      mg.gain.exponentialRampToValueAtTime(0.0001, t + 0.55);
+      var lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = streamer ? 1400 : 2600;
+      m.connect(lp); lp.connect(mg); mg.connect(out());
+      m.start(t); m.stop(t + 0.6);
+    });
+
+    /* 2) eerie distorted chuckle: 5 falling, wobbling formant pulses */
+    var start = t + 0.34;
+    for (var k = 0; k < 5; k++) {
+      var s = start + k * 0.115;
+      var base = 215 - k * 16;
+      var c = ctx.createOscillator(); c.type = 'sawtooth';
+      c.frequency.setValueAtTime(base, s);
+      c.frequency.exponentialRampToValueAtTime(base * 0.72, s + 0.1);
+      var wob = ctx.createOscillator(); wob.type = 'sine'; wob.frequency.value = 26 + k * 2;
+      var wg = ctx.createGain(); wg.gain.value = 14;
+      wob.connect(wg); wg.connect(c.frequency);
+      var f1 = ctx.createBiquadFilter(); f1.type = 'bandpass'; f1.frequency.value = 620 + k * 70; f1.Q.value = 5;
+      var f2 = ctx.createBiquadFilter(); f2.type = 'peaking'; f2.frequency.value = 2400; f2.gain.value = streamer ? 4 : 10; f2.Q.value = 2;
+      var cg = ctx.createGain();
+      cg.gain.setValueAtTime(0.0001, s);
+      cg.gain.exponentialRampToValueAtTime(0.085 * level, s + 0.018);
+      cg.gain.exponentialRampToValueAtTime(0.0001, s + 0.1);
+      c.connect(f1); f1.connect(f2); f2.connect(cg); cg.connect(out());
+      c.start(s); c.stop(s + 0.12); wob.start(s); wob.stop(s + 0.12);
+    }
+  }
+
   /* quiet CCTV static while a camera feed is open */
   function cctvOn() {
     if (!ctx || cctvNode) return;
@@ -382,7 +443,7 @@
     isAvailable: function () { return !!ctx; },
     sfx: {
       ring: ring, dial: dial, tick: tick, handset: handset, paper: paper,
-      bolt: bolt, chime: chime, timebell: timebell, warn: warn, stinger: stinger,
+      bolt: bolt, chime: chime, timebell: timebell, warn: warn, stinger: stinger, breachSlam: breachSlam,
       cctvOn: cctvOn, cctvOff: cctvOff
     }
   };

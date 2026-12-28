@@ -5,14 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#050a09">
 <title>NO VACANCY</title>
-<meta name="description" content="01:00 AM at the No Vacancy Motel. Six rooms are full. Watch the cameras, call the rooms, and seal any guest who does not match — before 06:00 AM.">
+<meta name="description" content="02:30 AM at the No Vacancy Motel. Six rooms are full, and 2 impostors broke in. Watch the cameras, call the rooms, catch the lie, and lock the right doors — before 06:00 AM.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="css/style.css">
 </head>
-<body data-state="title" data-overlay="none" data-block="0" data-streamer="off" data-ringing="0">
+<body data-state="title" data-overlay="none" data-block="0" data-streamer="off" data-ringing="0" data-guide="none">
 
   <!-- top utility bar: small text only -->
   <header id="bar">
+    <button id="btn-speed" class="bar-btn" type="button" aria-pressed="false"><span id="spLbl">2× SPEED</span><span id="spState">OFF</span></button>
     <button id="btn-streamer" class="bar-btn" type="button" aria-pressed="false"><span id="stLbl">STREAMER MODE</span><span id="stState">OFF</span></button>
     <button id="btn-sound" class="bar-btn" type="button" aria-pressed="true">♪ ON</button>
   </header>
@@ -36,9 +37,13 @@
         <button id="hs-cam-laundry" class="hotspot hs-cam" type="button" data-cam="laundry"></button>
         <button id="hs-floorplan" class="hotspot" type="button"></button>
         <button id="hs-phone" class="hotspot" type="button"></button>
+
+        <!-- one-time guide: soft pulsing amber ring around the real object + generous tap target for the monitor -->
+        <div id="guideRing" aria-hidden="true" data-target="none"></div>
+        <button id="guideTap" type="button" aria-label="Open the CCTV monitor"></button>
       </div>
 
-      <div id="hud"><span id="hud-time">01:00 AM</span><span class="hud-sep">·</span><span id="hud-shift">NIGHT SHIFT</span></div>
+      <div id="hud"><span id="hud-time">02:30 AM</span><span class="hud-sep">·</span><span id="hud-shift">NIGHT SHIFT</span></div>
       <div id="subtitle" aria-live="polite"></div>
       <div id="flash" aria-hidden="true"></div>
       <div id="fade" aria-hidden="true"><span id="fadeTime"></span></div>
@@ -47,7 +52,7 @@
       <section id="titleScreen" aria-label="Title">
         <div class="title-inner">
           <div class="logo-kicker">NO VACANCY MOTEL · FRONT DESK</div>
-          <h1 class="logo"><span class="logo-main">NO VACANCY</span><span class="logo-sub">NIGHT AUDIT · 01:00 AM – 06:00 AM</span></h1>
+          <h1 class="logo"><span class="logo-main">NO VACANCY</span><span class="logo-sub">NIGHT AUDIT · 02:30 AM – 06:00 AM</span></h1>
           <p class="hook" id="hook"></p>
           <p class="hook hook-small" id="hook2"></p>
           <button id="btn-start" class="ghost-btn" type="button"></button>
@@ -56,6 +61,7 @@
       </section>
     </main>
 
+    <div id="guidePill" role="status" aria-live="polite"><span id="guideText"></span><button id="guideSkip" type="button"></button></div>
     <div id="rotateHint"></div>
   </div>
 
@@ -99,6 +105,12 @@
   <div id="phoneOverlay" class="overlay overlay-dark" role="dialog" aria-modal="true" aria-label="Switchboard telephone">
     <div id="phonePanel" class="ph-wrap"></div>
     <button class="ov-close" id="btn-close-phone" type="button" data-act="close" aria-label="Back to the desk">✕ BACK</button>
+  </div>
+
+  <!-- BREACH jump-cut (fail): the grinning face at the glass, ~1.1 s, tap to skip -->
+  <div id="breachCut" aria-hidden="true">
+    <img id="breachImg" src="assets/scenes/breach_face.webp" alt="" draggable="false">
+    <span class="cut-skip" id="cutSkip"></span>
   </div>
 
   <!-- Result overlays (warning / breach / ending), built by JS -->
